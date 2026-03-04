@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>四川省 - 二角取りパズル</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        :root {
+            --tile-bg: #fff;
+            --tile-border: #ccc;
+            --tile-shadow: #999;
+            --tile-active: #ffeb3b;
+        }
+
+        body {
+            background-color: #1a472a; /* 麻雀卓のような緑色 */
+            touch-action: manipulation;
+            user-select: none;
+            overflow-x: hidden;
+        }
+
+        .game-container {
+            max-width: 1000px;
+            margin: 0 auto;
+            padding: 10px;
+        }
+
+        .board-grid {
+            display: grid;
+            gap: 4px;
+            margin: 0 auto;
+            background: rgba(0, 0, 0, 0.2);
+            padding: 8px;
+            border-radius: 8px;
+            position: relative;
+        }
+
+        .tile {
+            aspect-ratio: 3/4;
+            background: var(--tile-bg);
+            border: 1px solid var(--tile-border);
+            border-bottom: 4px solid var(--tile-shadow);
+            border-radius: 4px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.5rem;
+            cursor: pointer;
+            transition: transform 0.1s, background-color 0.2s;
+            position: relative;
+        }
+
+        .tile:active {
+            transform: translateY(2px);
+            border-bottom-width: 2px;
+        }
+
+        .tile.selected {
+            background-color: #fff176;
+            border-color: #fbc02d;
+            transform: scale(1.05);
+            z-index: 10;
+        }
+
+        .empty {
+            visibility: hidden;
+            pointer-events: none;
+        }
+
+        /* 牌の種類の装飾 */
+        .tile-man { color: #d32f2f; } /* 萬子 */
+        .tile-pin { color: #1976d2; } /* 筒子 */
+        .tile-sou { color: #388e3c; } /* 索子 */
+        .tile-ji { color: #333; }    /* 字牌 */
+
+        #line-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            pointer-events: none;
+            z-index: 20;
+        }
+
+        /* 手詰まりアニメーション */
+        #stuck-msg {
+            pointer-events: none;
+            transition: opacity 0.3s ease-in-out;
+            opacity: 0;
+            display: none; /* 初期状態は非表示 */
+        }
+        #stuck-msg.show {
+            opacity: 1;
+            display: flex;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col items-center">
+
+    <div class="game-container w-full">
+        <!-- ヘッダー情報 -->
+        <div class="flex justify-between items-center text-white mb-4 bg-black/30 p-4 rounded-lg">
+            <div>
+                <h1 class="text-xl font-bold">四川省 (二角取り)</h1>
+                <p id="stats" class="text-sm">残り牌: <span id="remaining-count">0</span> / 136</p>
+            </div>
+            <div class="flex gap-2">
+                <!-- ヒントボタンを削除 -->
+                <button id="reset-btn" class="bg-red-600 hover:bg-red-700 px-6 py-2 rounded text-sm font-bold transition">リセット</button>
+            </div>
+        </div>
+
+        <!-- ゲーム盤面 -->
+        <div class="relative">
+            <div id="board" class="board-grid"></div>
+            <canvas id="line-canvas"></canvas>
+            
+            <!-- 手詰まり通知ポップアップ (z-50に変更して確実に前面に) -->
+            <div id="stuck-msg" class="absolute inset-0 flex items-center justify-center z-50">
+                <div class="bg-orange-600 text-white px-8 py-4 rounded-xl shadow-2xl border-2 border-white transform scale-110 text-center">
+                    <p class="text-2xl font-bold">手詰まり！</p>
+                    <p class="text-sm">シャッフルします...</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- 操作説明 -->
+        <div class="mt-6 text-white/80 text-xs text-center leading-relaxed">
+            同じ牌を2つ選んで消してください。<br>
+            曲がり角が2回以内（3本以内の直線）で結べるペアのみ消せます。
+        </div>
+    </div>
+
+    <!-- メッセージオーバーレイ (クリア時) -->
+    <div id="message-overlay" class="fixed inset-0 bg-black/80 hidden flex-col items-center justify-center z-[60] text-white">
+        <h2 id="message-title" class="text-4xl font-bold mb-4">Clear!</h2>
+        <button onclick="initGame()" class="bg-green-600 px-8 py-3 rounded-full font-bold text-lg hover:bg-green-700 transition">もう一度遊ぶ</button>
+    </div>
+
+    <script>
+        // 設定
+        const ROWS = 8;
+        const COLS = 17;
+        const TILE_TYPES = [
+            ...Array(9).fill().map((_, i) => ({ type: 'man', val: i + 1, icon: (i + 1) + '萬' })),
+            ...Array(9).fill().map((_, i) => ({ type: 'pin', val: i + 1, icon: '●' + (i + 1) })),
+            ...Array(9).fill().map((_, i) => ({ type: 'sou', val: i + 1, icon: 'I' + (i + 1) })),
+            { type: 'ji', val: 1, icon: '東' }, { type: 'ji', val: 2, icon: '南' }, 
+            { type: 'ji', val: 3, icon: '西' }, { type: 'ji', val: 4, icon: '北' },
+            { type: 'ji', val: 5, icon: '白' }, { type: 'ji', val: 6, icon: '發' }, 
+            { type: 'ji', val: 7, icon: '中' }
+        ];
+
+        let board = [];
+        let selected = null;
+        let isProcessing = false;
+
+        const boardEl = document.getElementById('board');
+        const canvas = document.getElementById('line-canvas');
+        const ctx = canvas.getContext('2d');
+        const remainingEl = document.getElementById('remaining-count');
+        const overlay = document.getElementById('message-overlay');
+        const stuckMsg = document.getElementById('stuck-msg');
+
+        function initGame() {
+            overlay.classList.add('hidden');
+            stuckMsg.classList.remove('show');
+            selected = null;
+            isProcessing = false;
+            
+            let deck = [];
+            TILE_TYPES.forEach(t => {
+                for(let i=0; i<4; i++) deck.push({...t});
+            });
+
+            for(let i = deck.length - 1; i > 0; i--){
+                const j = Math.floor(Math.random() * (i + 1));
+                [deck[i], deck[j]] = [deck[j], deck[i]];
+            }
+
+            board = [];
+            for (let r = 0; r < ROWS + 2; r++) {
+                board[r] = [];
+                for (let c = 0; c < COLS + 2; c++) {
+                    if (r === 0 || r === ROWS + 1 || c === 0 || c === COLS + 1) {
+                        board[r][c] = null; 
+                    } else {
+                        board[r][c] = deck.pop();
+                    }
+                }
+            }
+
+            renderBoard();
+            // 初回の配置が手詰まりでないかチェック
+            checkGameState();
+        }
+
+        function renderBoard() {
+            boardEl.innerHTML = '';
+            boardEl.style.gridTemplateColumns = `repeat(${COLS + 2}, minmax(0, 1fr))`;
+            
+            for (let r = 0; r < ROWS + 2; r++) {
+                for (let c = 0; c < COLS + 2; c++) {
+                    const tile = board[r][c];
+                    const div = document.createElement('div');
+                    div.className = 'tile' + (tile ? ` tile-${tile.type}` : ' empty');
+                    div.dataset.r = r;
+                    div.dataset.c = c;
+                    
+                    if (tile) {
+                        div.textContent = tile.icon;
+                        div.addEventListener('click', () => onTileClick(r, c));
+                    }
+                    boardEl.appendChild(div);
+                }
+            }
+            updateCanvasSize();
+        }
+
+        function updateCanvasSize() {
+            const rect = boardEl.getBoundingClientRect();
+            canvas.width = rect.width;
+            canvas.height = rect.height;
+            canvas.style.width = rect.width + 'px';
+            canvas.style.height = rect.height + 'px';
+        }
+
+        function onTileClick(r, c) {
+            if (isProcessing) return;
+            const tileEl = document.querySelector(`[data-r="${r}"][data-c="${c}"]`);
+
+            if (!selected) {
+                selected = { r, c };
+                tileEl.classList.add('selected');
+            } else {
+                if (selected.r === r && selected.c === c) {
+                    tileEl.classList.remove('selected');
+                    selected = null;
+                    return;
+                }
+
+                const path = findPath(selected.r, selected.c, r, c);
+                if (path && isSameTile(selected.r, selected.c, r, c)) {
+                    isProcessing = true;
+                    drawPath(path);
+                    
+                    setTimeout(() => {
+                        board[selected.r][selected.c] = null;
+                        board[r][c] = null;
+                        clearCanvas();
+                        renderBoard();
+                        selected = null;
+                        isProcessing = false;
+                        checkGameState();
+                    }, 300);
+                } else {
+                    const prevSelected = document.querySelector(`[data-r="${selected.r}"][data-c="${selected.c}"]`);
+                    if (prevSelected) prevSelected.classList.remove('selected');
+                    selected = { r, c };
+                    tileEl.classList.add('selected');
+                }
+            }
+        }
+
+        function isSameTile(r1, c1, r2, c2) {
+            const t1 = board[r1][c1];
+            const t2 = board[r2][c2];
+            return t1 && t2 && t1.type === t2.type && t1.val === t2.val;
+        }
+
+        function findPath(r1, c1, r2, c2) {
+            const queue = [{ r: r1, c: c1, dir: -1, turns: -1, path: [{ r: r1, c: c1 }] }];
+            const visited = new Map();
+
+            while (queue.length > 0) {
+                const current = queue.shift();
+                if (current.turns > 2) continue;
+                if (current.r === r2 && current.c === c2) return current.path;
+
+                const directions = [[0, 1], [0, -1], [1, 0], [-1, 0]]; 
+                
+                for (let i = 0; i < 4; i++) {
+                    const nr = current.r + directions[i][0];
+                    const nc = current.c + directions[i][1];
+                    if (nr < 0 || nr >= ROWS + 2 || nc < 0 || nc >= COLS + 2) continue;
+                    if (board[nr][nc] !== null && !(nr === r2 && nc === c2)) continue;
+
+                    const nextTurns = current.dir === i ? current.turns : current.turns + 1;
+                    if (nextTurns > 2) continue;
+
+                    const stateKey = `${nr},${nc},${i}`;
+                    if (!visited.has(stateKey) || visited.get(stateKey) > nextTurns) {
+                        visited.set(stateKey, nextTurns);
+                        queue.push({
+                            r: nr, c: nc, dir: i, turns: nextTurns,
+                            path: [...current.path, { r: nr, c: nc }]
+                        });
+                    }
+                }
+            }
+            return null;
+        }
+
+        function drawPath(path) {
+            const boardRect = boardEl.getBoundingClientRect();
+            const getPos = (p) => {
+                const el = document.querySelector(`[data-r="${p.r}"][data-c="${p.c}"]`);
+                const r = el.getBoundingClientRect();
+                return {
+                    x: r.left - boardRect.left + r.width / 2,
+                    y: r.top - boardRect.top + r.height / 2
+                };
+            };
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.beginPath();
+            ctx.strokeStyle = '#ffeb3b';
+            ctx.lineWidth = 5;
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
+            const start = getPos(path[0]);
+            ctx.moveTo(start.x, start.y);
+            for (let i = 1; i < path.length; i++) {
+                const p = getPos(path[i]);
+                ctx.lineTo(p.x, p.y);
+            }
+            ctx.stroke();
+            ctx.strokeStyle = 'white';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
+
+        function clearCanvas() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        }
+
+        function checkGameState() {
+            let count = 0;
+            const pieces = [];
+            for (let r = 0; r < ROWS + 2; r++) {
+                for (let c = 0; c < COLS + 2; c++) {
+                    if (board[r][c]) {
+                        count++;
+                        pieces.push({ r, c, tile: board[r][c] });
+                    }
+                }
+            }
+            remainingEl.textContent = count;
+
+            if (count === 0) {
+                showEndMessage("クリア！おめでとうございます！");
+                return;
+            }
+
+            // 消せるペアが1つでもあるかチェック
+            const possible = findAnyPair(pieces);
+            if (!possible) {
+                handleStuck();
+            }
+        }
+
+        function findAnyPair(pieces) {
+            for (let i = 0; i < pieces.length; i++) {
+                for (let j = i + 1; j < pieces.length; j++) {
+                    const p1 = pieces[i];
+                    const p2 = pieces[j];
+                    if (p1.tile.type === p2.tile.type && p1.tile.val === p2.tile.val) {
+                        if (findPath(p1.r, p1.c, p2.r, p2.c)) {
+                            return [p1, p2];
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        function handleStuck() {
+            if (isProcessing) return;
+            isProcessing = true;
+            
+            // メッセージを表示
+            stuckMsg.classList.add('show');
+
+            setTimeout(() => {
+                shuffleBoard();
+                setTimeout(() => {
+                    stuckMsg.classList.remove('show');
+                    isProcessing = false;
+                    checkGameState();
+                }, 500);
+            }, 1500); 
+        }
+
+        function shuffleBoard() {
+            const currentTiles = [];
+            for (let r = 1; r <= ROWS; r++) {
+                for (let c = 1; c <= COLS; c++) {
+                    if (board[r][c]) currentTiles.push(board[r][c]);
+                }
+            }
+
+            let possible = null;
+            let attempts = 0;
+            while (!possible && attempts < 200) {
+                attempts++;
+                for (let i = currentTiles.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    [currentTiles[i], currentTiles[j]] = [currentTiles[j], currentTiles[i]];
+                }
+
+                let idx = 0;
+                for (let r = 1; r <= ROWS; r++) {
+                    for (let c = 1; c <= COLS; c++) {
+                        if (board[r][c]) board[r][c] = currentTiles[idx++];
+                    }
+                }
+
+                const pieces = [];
+                for (let r = 1; r <= ROWS; r++) {
+                    for (let c = 1; c <= COLS; c++) {
+                        if (board[r][c]) pieces.push({ r, c, tile: board[r][c] });
+                    }
+                }
+                possible = findAnyPair(pieces);
+            }
+            renderBoard();
+        }
+
+        function showEndMessage(text) {
+            document.getElementById('message-title').textContent = text;
+            overlay.classList.remove('hidden');
+        }
+
+        document.getElementById('reset-btn').addEventListener('click', initGame);
+
+        window.onload = initGame;
+        window.onresize = updateCanvasSize;
+    </script>
+</body>
+</html>
